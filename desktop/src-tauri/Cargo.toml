@@ -32,7 +32,8 @@ tauri-build = { version = "2", features = [] }
 # 引用 backend 库 crate / Reference the backend library crate
 stripchat-recorder-lib = { path = "../../backend", package = "stripchat-recorder" }
 
-tauri = { version = "2", features = [] }
+# tray-icon：系统托盘与后台驻留（关闭主窗口时隐藏到托盘继续录制）
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5"
 tauri-plugin-opener = "2.7"
 tauri-plugin-updater = "2.14"

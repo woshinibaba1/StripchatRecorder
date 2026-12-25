@@ -10,6 +10,7 @@
 mod commands;
 mod emitter;
 mod state;
+mod tray;
 mod window;
 
 use crate::emitter::TauriEmitter;
@@ -68,17 +69,27 @@ pub fn run() {
 
 	tauri::Builder::default()
 		.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-			// 已有实例在运行时，把主窗口拉到前台并聚焦
-			// When another instance is launched, bring the existing window to front
-			if let Some(window) = app.get_webview_window("main") {
-				let _ = window.unminimize();
-				let _ = window.show();
-				let _ = window.set_focus();
-			}
+			// 已有实例在运行时，把主窗口（含托盘隐藏态）拉到前台并聚焦
+			// When another instance is launched, bring the existing window
+			// (including hidden-to-tray state) to front and focus it
+			tray::show_main_window(app);
 		}))
 		.plugin(tauri_plugin_opener::init())
 		.plugin(tauri_plugin_updater::Builder::new().build())
 		.plugin(tauri_plugin_process::init())
+		.on_window_event(|window, event| {
+			// 托盘后台驻留：拦截主窗口关闭请求，改为隐藏窗口，后台任务继续运行；
+			// 真正退出走托盘菜单「退出」（app.exit，不触发本事件）
+			// Tray background residency: intercept the main window's close request
+			// and hide it instead so background tasks keep running; real exit goes
+			// through the tray "Quit" menu item (app.exit, which skips this event)
+			if let tauri::WindowEvent::CloseRequested { api, .. } = event
+				&& window.label() == "main"
+			{
+				api.prevent_close();
+				let _ = window.hide();
+			}
+		})
 		.setup(move |app| {
 			let app_handle = app.handle().clone();
 
@@ -225,8 +236,6 @@ async fn setup_app(app_handle: tauri::AppHandle) {
 		recorder: Arc::clone(&recorder),
 		monitor: Arc::clone(&monitor),
 		emitter: Arc::clone(&emitter),
-		pending_update: parking_lot::RwLock::new(None),
-		pending_portable_update: parking_lot::RwLock::new(None),
 		relay_manager: stripchat_recorder_lib::relay::state::RelayManager::new(),
 		relay_port: tokio::sync::OnceCell::new(),
 	});
@@ -256,6 +265,14 @@ async fn setup_app(app_handle: tauri::AppHandle) {
 	// handed to a runtime worker thread that unblocks once setup returns
 	if let Some(window) = app_handle.get_webview_window("main") {
 		tokio::task::spawn_blocking(move || window::prepare_and_show(window));
+	}
+
+	// ── 阶段二：系统托盘（关闭到托盘后台驻留）──────────────────────────────
+	// 托盘初始化失败不影响主流程（仅打印到 stderr），窗口仍可正常使用
+	// Phase 2: system tray (close-to-tray background residency). A tray init
+	// failure does not block the main flow (only logged to stderr).
+	if let Err(e) = tray::setup(&app_handle) {
+		eprintln!("Failed to setup system tray: {e}");
 	}
 }
 

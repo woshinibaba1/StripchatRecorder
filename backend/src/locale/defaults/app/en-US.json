@@ -732,7 +732,7 @@
 			"streamerDeadOne": "Streamer {username} can no longer be found by username or internal ID; may have changed name, been deactivated or banned. Subsequent polling requests will be skipped.",
 			"streamerDeadMany": "The following {count} streamers can no longer be found, may have changed name, been deactivated or banned. Subsequent polling requests will be skipped: {usernames}",
 			"updateAvailableDocker": "New version v{version} available. Please update the Docker image to upgrade.",
-			"updateAvailable": "New version v{version} available. Go to About page to download and update."
+			"updateAvailable": "New version v{version} available. Please download it manually from GitHub Releases."
 		}
 	},
 	"dirBrowser": {
@@ -948,7 +948,9 @@
 		"viewOnGitHub": "View on GitHub",
 		"telegram": "Telegram Channel",
 		"ffmpegBuilds": "FFmpeg Builds",
-		"links": "Links"
+		"links": "Links",
+		"updateManual": "Download from GitHub",
+		"updateDisabled": "In-app updates are disabled. Please download the new version manually from GitHub Releases."
 	},
 	"ffmpeg": {
 		"downloading": "Downloading FFmpeg…",

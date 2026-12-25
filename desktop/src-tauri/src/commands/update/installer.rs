@@ -1,18 +1,20 @@
-//! 安装版更新流程（tauri-plugin-updater）/ Installed-build update flow (tauri-plugin-updater)
+//! 安装版更新信息查询（tauri-plugin-updater）/ Installed-build update info check (tauri-plugin-updater)
 //!
-//! 基于 tauri-plugin-updater 检查更新（正式版/beta 版端点选择、代理、强制模式），
-//! 缓存检查到的 `Update` 对象，再下载安装并推送 `desktop-update-progress` 进度事件。
+//! 基于 tauri-plugin-updater 检查更新信息（正式版/beta 版端点选择、代理、强制模式），
+//! 返回最新版本号、发布日期与更新日志供前端展示。
+//! 自定义策略下仅做信息查询：不缓存 Update 对象、不下载也不安装（见 `update.rs` 文档）。
 //! 适用形态：Windows NSIS 安装版、Linux deb/AppImage（含便携 AppImage）、macOS。
 //!
-//! Checks for updates via tauri-plugin-updater (stable/beta endpoint selection,
-//! proxy, force mode), caches the found `Update` object, then downloads and
-//! installs it while emitting `desktop-update-progress` events.
+//! Checks update information via tauri-plugin-updater (stable/beta endpoint
+//! selection, proxy, force mode) and returns the latest version, date and
+//! changelog for the frontend. Under the custom policy this is info-only: no
+//! Update object is cached and nothing is downloaded or installed (see
+//! `update.rs` docs).
 //! Applies to: Windows NSIS installed builds, Linux deb/AppImage (including the
 //! portable AppImage), macOS.
 
 use super::CmdResult;
 use crate::state::DesktopState;
-use std::sync::Arc;
 use tauri::State;
 
 /// 安装版更新检查：根据 `check_prerelease`（beta 版强制开启）选择端点。
@@ -28,10 +30,10 @@ use tauri::State;
 ///   then constructs the corresponding `latest.json` URL for tauri-plugin-updater.
 ///
 /// `force = true`（关于页点版本号 5 次激活的强制模式）时跳过版本比较，
-/// 只要远端存在 release 即视为可更新，便于测试更新 UI。
+/// 只要远端存在 release 即视为可更新，便于验证更新信息展示。
 /// With `force = true` (force mode armed by tapping the version 5× on the About
 /// page), version comparison is skipped — any remote release counts as
-/// available, for exercising the update UI.
+/// available, for exercising the update info UI.
 ///
 /// Params：
 /// - `app` (`tauri::AppHandle`)：Tauri 应用句柄 / Tauri application handle
@@ -46,12 +48,10 @@ pub(super) async fn check_installer(
 
 	let settings = state.app_state.get_settings();
 	// GitHub 访问代理解析：community_proxy_url，空则直连（语义见 lib resolve_github_proxy）。
-	// api_proxy_url 是 Stripchat API 专用代理，与 GitHub 无关，绝不可混用——
-	// 此前误用导致安装版更新完全没走用户配置的社区代理。
+	// api_proxy_url 是 Stripchat API 专用代理，与 GitHub 无关，绝不可混用。
 	// GitHub proxy resolution: community_proxy_url, direct when empty (see lib
-	// resolve_github_proxy). api_proxy_url is Stripchat-API-specific and unrelated
-	// to GitHub — the previous misuse here meant installed-build updates never
-	// used the user's configured community proxy at all.
+	// resolve_github_proxy). api_proxy_url is Stripchat-API-specific and
+	// unrelated to GitHub and must never be mixed in.
 	let proxy_url = stripchat_recorder_lib::update::resolve_github_proxy(
 		settings.community_proxy_url.as_deref(),
 	);
@@ -155,125 +155,11 @@ pub(super) async fn check_installer(
 				"body": body,
 				"current_version": update.current_version,
 			});
-			// 缓存 Update 对象供后续安装使用 / Cache Update object for later installation
-			*state.pending_update.write() = Some(update);
+			// 自定义：仅返回更新信息，不再缓存 Update 对象（应用内安装已禁用）
+			// Custom: only return update info; the Update object is no longer
+			// cached because in-app installation is disabled
 			Ok(info)
 		}
-		None => {
-			*state.pending_update.write() = None;
-			Ok(serde_json::json!({ "available": false, "portable": false }))
-		}
+		None => Ok(serde_json::json!({ "available": false, "portable": false })),
 	}
-}
-
-/// 安装版更新安装：调用 tauri-plugin-updater 的 download_and_install，
-/// 下载与安装进度实时映射为 `desktop-update-progress` 事件。
-/// 安装完成后不会自行重启，需前端调用 relaunch。
-///
-/// Installed-build update installation: calls tauri-plugin-updater's
-/// download_and_install, mapping download/install progress into
-/// `desktop-update-progress` events live. Does not restart by itself —
-/// the frontend is expected to relaunch.
-///
-/// Params：
-/// - `state` (`&State<'_, DesktopState>`)：桌面端全局状态 / Desktop global state
-pub(super) async fn apply_installer(
-	state: &State<'_, DesktopState>,
-) -> CmdResult<serde_json::Value> {
-	use stripchat_recorder_lib::core::emitter::EmitterExt;
-
-	let update = state
-		.pending_update
-		.write()
-		.take()
-		.ok_or("没有可用的更新，请先执行检查更新 / No pending update, run check first")?;
-
-	let emitter = Arc::clone(&state.emitter);
-
-	emitter.emit(
-		"desktop-update-progress",
-		&serde_json::json!({ "phase": "downloading", "pct": 0, "downloaded": 0, "total": 0 }),
-	);
-
-	let emitter2 = Arc::clone(&emitter);
-	let emitter3 = Arc::clone(&emitter);
-	let mut downloaded: u64 = 0;
-	// 速度滑窗与事件节流状态：
-	// - 速度用 ~3s 滑窗（瞬时太噪、全程平均对降速迟钝，与 updater 同一策略）
-	// - chunk 回调在快速网络下每秒可触发上千次，事件泛洪会拖垮前端渲染，
-	//   故节流至 ~100ms 一帧；100% 完成帧强制发出不丢弃
-	// Speed sliding-window and event-throttle state:
-	// - speed uses a ~3s sliding window (instantaneous is too noisy, lifetime
-	//   averaging is sluggish — same policy as the updater)
-	// - the chunk callback can fire thousands of times per second on fast
-	//   networks and the event flood would bog down frontend rendering, so
-	//   frames are throttled to ~100ms; the 100% completion frame always emits
-	let mut speed_window: std::collections::VecDeque<(std::time::Instant, u64)> =
-		std::collections::VecDeque::new();
-	let mut last_emit = std::time::Instant::now()
-		.checked_sub(std::time::Duration::from_millis(200))
-		.unwrap_or_else(std::time::Instant::now);
-	update
-		.download_and_install(
-			move |chunk, total| {
-				downloaded += chunk as u64;
-				let now = std::time::Instant::now();
-				speed_window.push_back((now, downloaded));
-				while let Some((t, _)) = speed_window.front() {
-					if now.duration_since(*t) > std::time::Duration::from_millis(3000) {
-						speed_window.pop_front();
-					} else {
-						break;
-					}
-				}
-				// 滑窗首尾字节差/时间差；样本不足时速度为 0（前端不显示）/
-				// Byte delta over time delta across the window; zero speed with
-				// insufficient samples (frontend hides it)
-				let speed = if speed_window.len() >= 2 {
-					let (t0, b0) = speed_window.front().copied().unwrap_or((now, downloaded));
-					let dt = now.duration_since(t0).as_secs_f64();
-					if dt > 0.0 {
-						((downloaded.saturating_sub(b0)) as f64 / dt) as u64
-					} else {
-						0
-					}
-				} else {
-					0
-				};
-				let pct = total
-					.and_then(|t| (downloaded).checked_mul(100)?.checked_div(t))
-					.map(|p| p.min(100));
-				let finished = pct == Some(100);
-				if now.duration_since(last_emit) < std::time::Duration::from_millis(100)
-					&& !finished
-				{
-					return;
-				}
-				last_emit = now;
-				emitter2.emit(
-					"desktop-update-progress",
-					&serde_json::json!({
-						"phase": "downloading",
-						"pct": pct,
-						"downloaded": downloaded,
-						"total": total.unwrap_or(0),
-						"speed": speed,
-					}),
-				);
-			},
-			move || {
-				emitter3.emit(
-					"desktop-update-progress",
-					&serde_json::json!({ "phase": "installing" }),
-				);
-			},
-		)
-		.await
-		.map_err(|e| e.to_string())?;
-
-	emitter.emit(
-		"desktop-update-progress",
-		&serde_json::json!({ "phase": "done" }),
-	);
-	Ok(serde_json::json!({ "ok": true, "portable": false }))
 }

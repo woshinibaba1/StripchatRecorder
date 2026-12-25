@@ -732,7 +732,7 @@
 			"streamerDeadOne": "主播 {username} 已无法通过用户名或内部 ID 找到，可能已改名、注销或被封禁，后续将跳过其轮询请求。",
 			"streamerDeadMany": "以下 {count} 个主播已无法找到，可能已改名、注销或被封禁，后续将跳过其轮询请求：{usernames}",
 			"updateAvailableDocker": "发现新版本 v{version}，请更新 Docker 镜像以升级",
-			"updateAvailable": "发现新版本 v{version}，前往关于页面下载更新"
+			"updateAvailable": "发现新版本 v{version}，请前往 GitHub Releases 手动下载更新"
 		}
 	},
 	"dirBrowser": {
@@ -948,7 +948,9 @@
 		"viewOnGitHub": "在 GitHub 上查看",
 		"telegram": "Telegram 频道",
 		"ffmpegBuilds": "FFmpeg 构建",
-		"links": "相关链接"
+		"links": "相关链接",
+		"updateManual": "前往 GitHub 下载",
+		"updateDisabled": "应用内更新已禁用，请前往 GitHub Releases 手动下载新版本。"
 	},
 	"ffmpeg": {
 		"downloading": "正在下载 FFmpeg…",
